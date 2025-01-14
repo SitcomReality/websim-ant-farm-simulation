@@ -1,0 +1,306 @@
+<html><head><base href="https://github.com/interactive-web-ai-generator/"></head>
+<body>
+<div id="controls">
+  <button id="togglePause">Pause/Play</button>
+  <button id="togglePheromones">Show Pheromones</button>
+  <div id="stats">
+    Ants: <span id="antCount">0</span> | 
+    Dirt Carried: <span id="dirtCount">0</span>
+  </div>
+</div>
+<canvas id="antFarm"></canvas>
+
+<style>
+body {
+  margin: 0;
+  background: #222;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-family: sans-serif;
+  color: white;
+}
+
+#controls {
+  padding: 10px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+button {
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+canvas {
+  border: 1px solid #444;
+}
+</style>
+
+<script type="module">
+// Constants
+const GRID_WIDTH = 200;
+const GRID_HEIGHT = 150;
+const PIXEL_SIZE = 4;
+const ANT_COUNT = 20;
+const MAX_CARRY = 3;
+const PHEROMONE_DECAY = 0.995;
+const PHEROMONE_SPREAD = 0.5;
+
+// Enum-like objects
+const CellType = {
+  AIR: 0,
+  DIRT: 1,
+  ANT: 2
+};
+
+const PheroType = {
+  TUNNEL: 0,
+  DISPOSAL: 1,
+  STORAGE: 2,
+  SLEEP: 3
+};
+
+class AntFarm {
+  constructor() {
+    this.canvas = document.getElementById('antFarm');
+    this.ctx = this.canvas.getContext('2d');
+    this.canvas.width = GRID_WIDTH * PIXEL_SIZE;
+    this.canvas.height = GRID_HEIGHT * PIXEL_SIZE;
+    
+    this.paused = false;
+    this.showPheromones = false;
+    
+    this.initGrid();
+    this.initAnts();
+    this.bindControls();
+    
+    requestAnimationFrame(() => this.gameLoop());
+  }
+  
+  initGrid() {
+    // Initialize main grid
+    this.grid = new Array(GRID_WIDTH).fill(0)
+      .map(() => new Array(GRID_HEIGHT).fill(0));
+      
+    // Initialize pheromone grids for each type
+    this.pheromones = {};
+    Object.values(PheroType).forEach(type => {
+      this.pheromones[type] = new Array(GRID_WIDTH).fill(0)
+        .map(() => new Array(GRID_HEIGHT).fill(0));
+    });
+    
+    // Fill bottom 2/3 with dirt
+    const dirtLine = Math.floor(GRID_HEIGHT * 0.3);
+    for(let x = 0; x < GRID_WIDTH; x++) {
+      for(let y = dirtLine; y < GRID_HEIGHT; y++) {
+        this.grid[x][y] = CellType.DIRT;
+      }
+    }
+  }
+  
+  initAnts() {
+    this.ants = [];
+    for(let i = 0; i < ANT_COUNT; i++) {
+      this.ants.push({
+        x: Math.floor(GRID_WIDTH / 2),
+        y: Math.floor(GRID_HEIGHT * 0.3) - 1,
+        carrying: 0,
+        direction: Math.random() * Math.PI * 2
+      });
+    }
+  }
+  
+  bindControls() {
+    document.getElementById('togglePause').onclick = () => this.paused = !this.paused;
+    document.getElementById('togglePheromones').onclick = () => this.showPheromones = !this.showPheromones;
+  }
+  
+  updatePheromonesAt(x, y, type, value) {
+    if(x >= 0 && x < GRID_WIDTH && y >= 0 && y < GRID_HEIGHT) {
+      this.pheromones[type][x][y] = Math.min(1, this.pheromones[type][x][y] + value);
+    }
+  }
+  
+  spreadPheromones() {
+    // Create temporary grid for calculations
+    const newPheromones = {};
+    Object.values(PheroType).forEach(type => {
+      newPheromones[type] = new Array(GRID_WIDTH).fill(0)
+        .map(() => new Array(GRID_HEIGHT).fill(0));
+    });
+    
+    // Update pheromones with spread and decay
+    for(let x = 0; x < GRID_WIDTH; x++) {
+      for(let y = 0; y < GRID_HEIGHT; y++) {
+        Object.values(PheroType).forEach(type => {
+          const current = this.pheromones[type][x][y];
+          if(current > 0.001) {
+            // Decay
+            newPheromones[type][x][y] += current * PHEROMONE_DECAY;
+            
+            // Spread to neighbors
+            [[-1,0],[1,0],[0,-1],[0,1]].forEach(([dx,dy]) => {
+              const nx = x + dx;
+              const ny = y + dy;
+              if(nx >= 0 && nx < GRID_WIDTH && ny >= 0 && ny < GRID_HEIGHT) {
+                newPheromones[type][nx][ny] += current * PHEROMONE_SPREAD;
+              }
+            });
+          }
+        });
+      }
+    }
+    
+    this.pheromones = newPheromones;
+  }
+  
+  canClimb(ant) {
+    // Check if there's dirt within 3 pixels horizontally
+    for(let dx = -3; dx <= 3; dx++) {
+      const checkX = Math.floor(ant.x + dx);
+      const checkY = Math.floor(ant.y);
+      if(checkX >= 0 && checkX < GRID_WIDTH) {
+        if(this.grid[checkX][checkY] === CellType.DIRT) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  
+  moveAnt(ant) {
+    // Basic movement with pheromone influence
+    const angle = ant.direction + (Math.random() - 0.5) * 0.5;
+    let newX = ant.x + Math.cos(angle) * 0.5;
+    let newY = ant.y + Math.sin(angle) * 0.5;
+    
+    // Boundary checks
+    newX = Math.max(0, Math.min(GRID_WIDTH - 1, newX));
+    newY = Math.max(0, Math.min(GRID_HEIGHT - 1, newY));
+    
+    // Check if movement is valid
+    if(this.grid[Math.floor(newX)][Math.floor(newY)] !== CellType.DIRT) {
+      if(newY < ant.y && !this.canClimb(ant)) {
+        // Can't climb without nearby support
+        newY = ant.y;
+      } else {
+        ant.x = newX;
+        ant.y = newY;
+        
+        // Leave tunnel pheromone
+        this.updatePheromonesAt(Math.floor(ant.x), Math.floor(ant.y), 
+          PheroType.TUNNEL, 0.1);
+      }
+    }
+    
+    // Try to dig if not carrying maximum
+    if(ant.carrying < MAX_CARRY) {
+      const nearbyDirt = this.findNearbyDirt(ant);
+      if(nearbyDirt) {
+        this.grid[nearbyDirt.x][nearbyDirt.y] = CellType.AIR;
+        ant.carrying++;
+      }
+    } else {
+      // Try to deposit if carrying dirt
+      if(ant.y < GRID_HEIGHT * 0.4) { // Near surface
+        this.updatePheromonesAt(Math.floor(ant.x), Math.floor(ant.y), 
+          PheroType.DISPOSAL, 0.2);
+        if(Math.random() < 0.1) {
+          ant.carrying--;
+        }
+      }
+    }
+  }
+  
+  findNearbyDirt(ant) {
+    const x = Math.floor(ant.x);
+    const y = Math.floor(ant.y);
+    for(let dx = -1; dx <= 1; dx++) {
+      for(let dy = -1; dy <= 1; dy++) {
+        const checkX = x + dx;
+        const checkY = y + dy;
+        if(checkX >= 0 && checkX < GRID_WIDTH && 
+           checkY >= 0 && checkY < GRID_HEIGHT) {
+          if(this.grid[checkX][checkY] === CellType.DIRT) {
+            return {x: checkX, y: checkY};
+          }
+        }
+      }
+    }
+    return null;
+  }
+  
+  update() {
+    if(this.paused) return;
+    
+    this.ants.forEach(ant => this.moveAnt(ant));
+    this.spreadPheromones();
+    
+    // Update stats
+    document.getElementById('antCount').textContent = this.ants.length;
+    document.getElementById('dirtCount').textContent = 
+      this.ants.reduce((sum, ant) => sum + ant.carrying, 0);
+  }
+  
+  render() {
+    this.ctx.fillStyle = '#000';
+    this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    
+    // Draw base grid
+    for(let x = 0; x < GRID_WIDTH; x++) {
+      for(let y = 0; y < GRID_HEIGHT; y++) {
+        let color = null;
+        
+        if(this.showPheromones) {
+          // Blend pheromone colors
+          const p = this.pheromones;
+          const r = p[PheroType.DISPOSAL][x][y] * 255;
+          const g = p[PheroType.SLEEP][x][y] * 255;
+          const b = p[PheroType.TUNNEL][x][y] * 255;
+          if(r > 0 || g > 0 || b > 0) {
+            color = `rgb(${r},${g},${b})`;
+          }
+        }
+        
+        if(this.grid[x][y] === CellType.DIRT) {
+          color = '#8B4513';
+        }
+        
+        if(color) {
+          this.ctx.fillStyle = color;
+          this.ctx.fillRect(
+            x * PIXEL_SIZE, 
+            y * PIXEL_SIZE, 
+            PIXEL_SIZE, 
+            PIXEL_SIZE
+          );
+        }
+      }
+    }
+    
+    // Draw ants
+    this.ctx.fillStyle = '#FF0000';
+    this.ants.forEach(ant => {
+      this.ctx.fillRect(
+        Math.floor(ant.x) * PIXEL_SIZE, 
+        Math.floor(ant.y) * PIXEL_SIZE, 
+        PIXEL_SIZE, 
+        PIXEL_SIZE
+      );
+    });
+  }
+  
+  gameLoop() {
+    this.update();
+    this.render();
+    requestAnimationFrame(() => this.gameLoop());
+  }
+}
+
+// Start simulation
+new AntFarm();
+</script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body></html>
